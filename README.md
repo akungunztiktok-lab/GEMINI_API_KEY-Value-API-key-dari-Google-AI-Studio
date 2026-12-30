@@ -1,0 +1,1 @@
+# GEMINI_API_KEY-Value-API-key-dari-Google-AI-Studio
