@@ -1,0 +1,220 @@
+/settings.gradle.kt
+pluginManagement {
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+}
+dependencyResolutionManagement {
+    repositories { google(); mavenCentral() }
+}
+rootProject.name = "OrionAI"
+include(":app")
+
+/build.gradle.kts
+plugins {
+    id("com.android.application") version "8.5.2" apply false
+    id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+}
+
+/app/build.gradle.kts
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.orion.ai"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "com.orion.ai"
+        minSdk = 24
+        targetSdk = 34
+        versionCode = 1
+        versionName = "0.1.0"
+        buildConfigField("String", "GEMINI_API_KEY", "\"${System.getenv("GEMINI_API_KEY") ?: ""}\"")
+    }
+
+    buildFeatures { buildConfig = true }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
+}
+
+/app/src/main/AndroidManifest.xml
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application
+        android:label="Orion AI"
+        android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+
+/app/src/main/res/layout/activity_main.xml
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+        <TextView
+            android:id="@+id/chatText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textSize="16sp" />
+    </ScrollView>
+
+    <EditText
+        android:id="@+id/input"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="Tanya sesuatu..." />
+
+    <Button
+        android:id="@+id/sendBtn"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Kirim" />
+</LinearLayout>
+
+/app/src/main/java/com/orion/ai/MainActivity.kt
+package com.orion.ai
+
+import android.app.Activity
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.widget.Button
+import android.widget.EditText
+import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+class MainActivity : Activity() {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private lateinit var chatText: TextView
+    private lateinit var input: EditText
+    private lateinit var sendBtn: Button
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        chatText = findViewById(R.id.chatText)
+        input = findViewById(R.id.input)
+        sendBtn = findViewById(R.id.sendBtn)
+        sendBtn.setOnClickListener { send() }
+    }
+
+    private fun send() {
+        val question = input.text.toString().trim()
+        if (question.isEmpty()) return
+        if (BuildConfig.GEMINI_API_KEY.isEmpty()) {
+            appendLine("Sistem: API key belum diisi saat build.")
+            return
+        }
+        input.setText("")
+        appendLine("Kamu: $question")
+        sendBtn.isEnabled = false
+
+        Thread {
+            val reply = try {
+                askGemini(question)
+            } catch (e: Exception) {
+                "Error: ${e.message}"
+            }
+            mainHandler.post {
+                appendLine("Orion: $reply")
+                sendBtn.isEnabled = true
+            }
+        }.start()
+    }
+
+    private fun appendLine(text: String) {
+        chatText.append(text + "\n\n")
+    }
+
+    private fun askGemini(question: String): String {
+        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$MODEL:generateContent")
+        val body = JSONObject().put(
+            "contents",
+            JSONArray().put(
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", question)))
+            )
+        )
+
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("x-goog-api-key", BuildConfig.GEMINI_API_KEY)
+            doOutput = true
+            connectTimeout = 15000
+            readTimeout = 60000
+        }
+        conn.outputStream.use { it.write(body.toString().toByteArray()) }
+
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = stream.bufferedReader().use { it.readText() }
+        if (code !in 200..299) return "HTTP $code: $text"
+
+        return JSONObject(text)
+            .getJSONArray("candidates").getJSONObject(0)
+            .getJSONObject("content")
+            .getJSONArray("parts").getJSONObject(0)
+            .getString("text")
+    }
+
+    companion object {
+        // Ganti nama model di sini kalau nanti mau pakai model lain
+        const val MODEL = "gemini-2.5-flash"
+    }
+}
+
+/.github/workflows/build.yml
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build debug APK
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orion-ai-debug
+          path: app/build/outputs/apk/debug/*.apk
